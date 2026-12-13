@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
+#include <Preferences.h> // 👇 Библиотека для работы с NVS
 #include "AudioTools.h"
 #include "AudioTools/Disk/AudioSourceLittleFS.h"
 #include "AudioTools/AudioCodecs/CodecWAV.h"
@@ -10,7 +11,7 @@
 #define I2S_LRC A0
 #define I2S_BCLK A1
 #define I2S_DOUT A2
-#define BOOT_BTN 9 // Встроенная кнопка BOOT
+#define BOOT_BTN 9
 
 const char *ssid = "Music-Brelok";
 const char *password = "kingartur";
@@ -22,15 +23,18 @@ AudioPlayer *player = nullptr;
 AudioSourceLittleFS *source = nullptr;
 
 AsyncWebServer server(80);
+Preferences prefs; // 👇 Объект для NVS
 
 unsigned long buttonPressTime = 0;
 bool apModeStarted = false;
 bool buttonHeld = false;
 
-// 👇 Переменные для логики повтора
-String currentTrack = "";       // Имя текущего (или последнего) трека
-bool waitingForLoop = false;    // Флаг: ждем ли мы 5 секунд перед повтором
-unsigned long trackEndTime = 0; // Время окончания трека
+// 👇 Переменные настроек
+String currentTrack = "";
+bool waitingForLoop = false;
+unsigned long trackEndTime = 0;
+int repeatDelaySec = 5; // По умолчанию 5 секунд
+String bootTrack = "";  // Трек при включении
 
 // Функция для безопасной остановки аудио и очистки памяти
 void stopAudio()
@@ -48,13 +52,12 @@ void stopAudio()
   }
 }
 
-// 👇 Универсальная функция запуска трека
+// Универсальная функция запуска трека
 void playTrack(String filename)
 {
   stopAudio();
-
   currentTrack = filename;
-  waitingForLoop = false; // Сбрасываем ожидание, если запустили трек вручную
+  waitingForLoop = false;
 
   source = new AudioSourceLittleFS("/", "wav");
   source->setFileFilter(currentTrack.c_str());
@@ -66,41 +69,39 @@ void playTrack(String filename)
   Serial.println(currentTrack);
 }
 
-// Функция поиска и воспроизведения первого трека при старте
-void playFirstTrack()
+// Функция воспроизведения при включении (из настроек или первый попавшийся)
+void playBootTrack()
 {
-  File root = LittleFS.open("/");
-  File file = root.openNextFile();
-  String firstTrack = "";
-
-  while (file)
+  if (bootTrack != "" && LittleFS.exists("/" + bootTrack))
   {
-    if (!file.isDirectory())
-    {
-      String filename = String(file.name());
-      if (filename.endsWith(".wav") || filename.endsWith(".WAV"))
-      {
-        firstTrack = filename;
-        break;
-      }
-    }
-    file = root.openNextFile();
-  }
-
-  if (firstTrack != "")
-  {
-    playTrack(firstTrack);
+    Serial.println("Playing boot track: " + bootTrack);
+    playTrack(bootTrack);
   }
   else
   {
-    Serial.println("Аудиофайлы не найдены для автовоспроизведения.");
+    Serial.println("Boot track not set. Playing first available...");
+    File root = LittleFS.open("/");
+    File file = root.openNextFile();
+    while (file)
+    {
+      if (!file.isDirectory())
+      {
+        String filename = String(file.name());
+        if (filename.endsWith(".wav") || filename.endsWith(".WAV"))
+        {
+          playTrack(filename);
+          return;
+        }
+      }
+      file = root.openNextFile();
+    }
+    Serial.println("No audio files found.");
   }
 }
 
 void startAPMode()
 {
   Serial.println("\n[BOOT] Долгое нажатие! Запуск AP...");
-
   WiFi.mode(WIFI_AP);
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
   WiFi.softAP(ssid, password);
@@ -108,7 +109,7 @@ void startAPMode()
   Serial.print("IP: ");
   Serial.println(WiFi.softAPIP());
 
-  // --- API для списка файлов ---
+  // --- API: Список файлов ---
   server.on("/api/list", HTTP_GET, [](AsyncWebServerRequest *request)
             {
     String json = "[";
@@ -126,31 +127,48 @@ void startAPMode()
     json += "]";
     request->send(200, "application/json", json); });
 
-  // --- API для воспроизведения ---
+  // --- API: Получение настроек ---
+  server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest *request)
+            {
+    String json = "{\"repeat\":" + String(repeatDelaySec) + ",\"boot\":\"" + bootTrack + "\"}";
+    request->send(200, "application/json", json); });
+
+  // --- API: Сохранение настроек ---
+  server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest *request)
+            {
+    if (request->hasParam("repeat", true)) {
+      repeatDelaySec = request->getParam("repeat", true)->value().toInt();
+      prefs.putInt("repeatDelay", repeatDelaySec);
+    }
+    if (request->hasParam("boot", true)) {
+      bootTrack = request->getParam("boot", true)->value();
+      prefs.putString("bootTrack", bootTrack);
+    }
+    request->send(200, "text/plain", "Settings Saved"); });
+
+  // --- API: Воспроизведение ---
   server.on("/api/play", HTTP_GET, [](AsyncWebServerRequest *request)
             {
     if (request->hasParam("file")) {
-      String filename = request->getParam("file")->value();
-      playTrack(filename); // Используем нашу новую функцию
-      request->send(200, "text/plain", "Playing: " + filename);
+      playTrack(request->getParam("file")->value());
+      request->send(200, "text/plain", "Playing");
     } else {
       request->send(400, "text/plain", "No file");
     } });
 
-  // --- API для остановки ---
+  // --- API: Остановка ---
   server.on("/api/stop", HTTP_GET, [](AsyncWebServerRequest *request)
             {
     stopAudio();
-    currentTrack = "";      // Очищаем трек, чтобы не было автоповтора
-    waitingForLoop = false; // Отменяем ожидание
+    currentTrack = "";
+    waitingForLoop = false;
     request->send(200, "text/plain", "Stopped"); });
 
-  // --- API для загрузки файлов ---
+  // --- API: Загрузка файлов ---
   server.on("/api/upload", HTTP_POST, [](AsyncWebServerRequest *request)
             { request->send(200, "text/plain", "Upload successful"); }, [](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final)
             {
     if (!index) {
-      Serial.printf("Upload Start: %s\n", filename.c_str());
       request->_tempFile = LittleFS.open("/" + filename, "w");
     }
     if (len) {
@@ -158,10 +176,9 @@ void startAPMode()
     }
     if (final) {
       request->_tempFile.close();
-      Serial.printf("Upload End: %s, Size: %u\n", filename.c_str(), index + len);
     } });
 
-  // --- API для удаления файлов ---
+  // --- API: Удаление ---
   server.on("/api/delete", HTTP_GET, [](AsyncWebServerRequest *request)
             {
     if (request->hasParam("file")) {
@@ -197,19 +214,23 @@ void setup()
     LittleFS.begin(true);
   }
 
+  // 👇 Загружаем настройки из NVS
+  prefs.begin("player", false);
+  repeatDelaySec = prefs.getInt("repeatDelay", 5); // по умолчанию 5 сек
+  bootTrack = prefs.getString("bootTrack", "");
+
   auto cfg = i2s.defaultConfig(TX_MODE);
   cfg.pin_bck = I2S_BCLK;
   cfg.pin_ws = I2S_LRC;
   cfg.pin_data = I2S_DOUT;
   i2s.begin(cfg);
 
-  // Запускаем первый трек
-  playFirstTrack();
+  // Запускаем трек при включении
+  playBootTrack();
 }
 
 void loop()
 {
-  // Логика кнопки BOOT
   if (!apModeStarted)
   {
     if (digitalRead(BOOT_BTN) == LOW)
@@ -230,28 +251,24 @@ void loop()
     }
   }
 
-  // Логика воспроизведения
   if (player != nullptr)
   {
     player->copy();
 
-    // 👇 ПРОВЕРКА ОКОНЧАНИЯ ТРЕКА
-    // Если плеер неактивен (трек кончился), есть текущий трек и мы еще не в режиме ожидания
-    if (!player->isActive() && currentTrack != "" && !waitingForLoop)
+    // 👇 Логика повтора (только если задержка > 0)
+    if (!player->isActive() && currentTrack != "" && !waitingForLoop && repeatDelaySec > 0)
     {
-      Serial.println("Трек закончился. Ждем 5 секунд для повтора...");
+      Serial.printf("Трек закончился. Ждем %d сек...\n", repeatDelaySec);
       waitingForLoop = true;
-      trackEndTime = millis(); // Запоминаем время окончания
+      trackEndTime = millis();
     }
   }
 
-  // 👇 ЛОГИКА ОЖИДАНИЯ И ПОВТОРА
   if (waitingForLoop)
   {
-    if (millis() - trackEndTime >= 5000)
-    { // Прошло 5 секунд?
-      Serial.println("Повтор трека: " + currentTrack);
-      playTrack(currentTrack); // Перезапускаем
+    if (millis() - trackEndTime >= (repeatDelaySec * 1000))
+    {
+      playTrack(currentTrack);
     }
   }
 }

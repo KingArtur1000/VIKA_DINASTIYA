@@ -42,6 +42,16 @@
             display: inline-block;
         }
 
+        .save-btn {
+            background: #FF9800;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-top: 10px;
+        }
+
         ul {
             list-style: none;
             padding: 0;
@@ -68,11 +78,53 @@
             color: #fff;
             margin-bottom: 10px;
         }
+
+        .settings-box {
+            background: #333;
+            padding: 20px;
+            border-radius: 8px;
+            max-width: 400px;
+            margin: 0 auto 30px auto;
+            text-align: left;
+        }
+
+        .settings-box label {
+            display: block;
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        .settings-box input[type="number"],
+        .settings-box select {
+            width: 100%;
+            padding: 8px;
+            margin-top: 5px;
+            border-radius: 4px;
+            border: none;
+            box-sizing: border-box;
+        }
     </style>
 </head>
 
 <body>
     <h2>🎵 Мой Брелок</h2>
+
+    <!-- 👇 Блок настроек -->
+    <div class="settings-box">
+        <h3 style="margin-top:0; text-align:center;">⚙️ Настройки</h3>
+
+        <label>Трек при включении:
+            <select id="bootTrackSelect">
+                <option value="">-- Первый попавшийся --</option>
+            </select>
+        </label>
+
+        <label>Интервал повтора (сек, 0 - не повторять):
+            <input type="number" id="repeatInput" min="0" value="5">
+        </label>
+
+        <button class="save-btn" onclick="saveSettings()" style="width: 100%;">Сохранить настройки</button>
+    </div>
 
     <div style="margin-bottom: 20px;">
         <button class="stop" onclick="stopAudio()" style="padding: 10px 20px;">Остановить всё</button>
@@ -92,19 +144,32 @@
     </div>
 
     <script>
-        // Загрузка списка файлов
+        // Загрузка списка файлов и заполнение селекта
         function loadFiles() {
             fetch('/api/list')
                 .then(response => response.json())
                 .then(files => {
                     const listDiv = document.getElementById('file-list');
+                    const select = document.getElementById('bootTrackSelect');
+
+                    // Очищаем селект (оставляя первый пункт)
+                    select.innerHTML = '<option value="">-- Первый попавшийся --</option>';
+
                     if (files.length === 0) {
                         listDiv.innerHTML = '<p>Пока нет музыки. Загрузите WAV файлы!</p>';
                         return;
                     }
+
                     let html = '<ul>';
                     files.forEach(file => {
                         if (file.endsWith('.wav') || file.endsWith('.WAV')) {
+                            // Добавляем в селект
+                            let option = document.createElement('option');
+                            option.value = file;
+                            option.text = file;
+                            select.appendChild(option);
+
+                            // Добавляем в список с кнопками
                             html += `<li>
                                 <span class="file-info">🎵 ${file}</span>
                                 <div>
@@ -116,27 +181,58 @@
                     });
                     html += '</ul>';
                     listDiv.innerHTML = html;
+
+                    // После загрузки файлов загружаем настройки, чтобы выбрать нужный трек
+                    loadSettings();
                 });
         }
 
-        // Воспроизведение
+        // Загрузка текущих настроек с устройства
+        function loadSettings() {
+            fetch('/api/settings')
+                .then(response => response.json())
+                .then(settings => {
+                    document.getElementById('repeatInput').value = settings.repeat;
+                    if (settings.boot) {
+                        document.getElementById('bootTrackSelect').value = settings.boot;
+                    }
+                });
+        }
+
+        // Сохранение настроек
+        function saveSettings() {
+            const repeat = document.getElementById('repeatInput').value;
+            const boot = document.getElementById('bootTrackSelect').value;
+
+            const formData = new URLSearchParams();
+            formData.append('repeat', repeat);
+            formData.append('boot', boot);
+
+            fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: formData
+            }).then(response => {
+                if (response.ok) {
+                    alert('Настройки сохранены!');
+                } else {
+                    alert('Ошибка сохранения');
+                }
+            });
+        }
+
         function playAudio(filename) {
-            fetch('/api/play?file=' + encodeURIComponent(filename))
-                .then(response => {
-                    if (!response.ok) alert('Ошибка воспроизведения');
-                });
+            fetch('/api/play?file=' + encodeURIComponent(filename));
         }
 
-        // Остановка
         function stopAudio() {
             fetch('/api/stop');
         }
 
-        // Удаление файла
         function deleteAudio(filename) {
             if (confirm('Удалить ' + filename + '?')) {
                 fetch('/api/delete?file=' + encodeURIComponent(filename))
-                    .then(() => loadFiles()); // Перезагрузить список
+                    .then(() => loadFiles());
             }
         }
 
@@ -161,8 +257,8 @@
                 btn.disabled = false;
                 if (response.ok) {
                     alert('Файл успешно загружен!');
-                    fileInput.value = ''; // Очистить поле
-                    loadFiles(); // Обновить список
+                    fileInput.value = '';
+                    loadFiles();
                 } else {
                     alert('Ошибка загрузки файла');
                 }
