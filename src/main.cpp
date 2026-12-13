@@ -27,6 +27,11 @@ unsigned long buttonPressTime = 0;
 bool apModeStarted = false;
 bool buttonHeld = false;
 
+// 👇 Переменные для логики повтора
+String currentTrack = "";       // Имя текущего (или последнего) трека
+bool waitingForLoop = false;    // Флаг: ждем ли мы 5 секунд перед повтором
+unsigned long trackEndTime = 0; // Время окончания трека
+
 // Функция для безопасной остановки аудио и очистки памяти
 void stopAudio()
 {
@@ -43,14 +48,31 @@ void stopAudio()
   }
 }
 
-// 👇 НОВАЯ ФУНКЦИЯ: Поиск и воспроизведение первого трека
+// 👇 Универсальная функция запуска трека
+void playTrack(String filename)
+{
+  stopAudio();
+
+  currentTrack = filename;
+  waitingForLoop = false; // Сбрасываем ожидание, если запустили трек вручную
+
+  source = new AudioSourceLittleFS("/", "wav");
+  source->setFileFilter(currentTrack.c_str());
+
+  player = new AudioPlayer(*source, i2s, decoder);
+  player->begin();
+
+  Serial.print("Playing: ");
+  Serial.println(currentTrack);
+}
+
+// Функция поиска и воспроизведения первого трека при старте
 void playFirstTrack()
 {
   File root = LittleFS.open("/");
   File file = root.openNextFile();
   String firstTrack = "";
 
-  // Ищем первый попавшийся WAV-файл
   while (file)
   {
     if (!file.isDirectory())
@@ -59,7 +81,7 @@ void playFirstTrack()
       if (filename.endsWith(".wav") || filename.endsWith(".WAV"))
       {
         firstTrack = filename;
-        break; // Нашли первый — выходим из цикла
+        break;
       }
     }
     file = root.openNextFile();
@@ -67,16 +89,7 @@ void playFirstTrack()
 
   if (firstTrack != "")
   {
-    Serial.print("Автовоспроизведение первого трека: ");
-    Serial.println(firstTrack);
-
-    stopAudio(); // Очищаем память перед запуском
-
-    source = new AudioSourceLittleFS("/", "wav");
-    source->setFileFilter(firstTrack.c_str());
-
-    player = new AudioPlayer(*source, i2s, decoder);
-    player->begin();
+    playTrack(firstTrack);
   }
   else
   {
@@ -89,7 +102,7 @@ void startAPMode()
   Serial.println("\n[BOOT] Долгое нажатие! Запуск AP...");
 
   WiFi.mode(WIFI_AP);
-  WiFi.setTxPower(WIFI_POWER_8_5dBm); // Снижаем мощность для стабильности C3
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   WiFi.softAP(ssid, password);
 
   Serial.print("IP: ");
@@ -118,15 +131,7 @@ void startAPMode()
             {
     if (request->hasParam("file")) {
       String filename = request->getParam("file")->value();
-      
-      stopAudio(); 
-
-      source = new AudioSourceLittleFS("/", "wav");
-      source->setFileFilter(filename.c_str());
-      
-      player = new AudioPlayer(*source, i2s, decoder);
-      player->begin();
-      
+      playTrack(filename); // Используем нашу новую функцию
       request->send(200, "text/plain", "Playing: " + filename);
     } else {
       request->send(400, "text/plain", "No file");
@@ -136,6 +141,8 @@ void startAPMode()
   server.on("/api/stop", HTTP_GET, [](AsyncWebServerRequest *request)
             {
     stopAudio();
+    currentTrack = "";      // Очищаем трек, чтобы не было автоповтора
+    waitingForLoop = false; // Отменяем ожидание
     request->send(200, "text/plain", "Stopped"); });
 
   // --- API для загрузки файлов ---
@@ -159,7 +166,6 @@ void startAPMode()
             {
     if (request->hasParam("file")) {
       String filename = request->getParam("file")->value();
-      // Если удаляем текущий играющий трек, останавливаем его
       if (LittleFS.remove("/" + filename)) {
         request->send(200, "text/plain", "Deleted");
       } else {
@@ -185,39 +191,25 @@ void setup()
 
   pinMode(BOOT_BTN, INPUT_PULLUP);
 
-  // Надежная инициализация LittleFS
   if (!LittleFS.begin(false))
   {
-    Serial.println("LittleFS Mount Failed. Formatting...");
     LittleFS.format();
-    if (!LittleFS.begin(true))
-    {
-      Serial.println("LittleFS Mount Failed again. Check partition table.");
-    }
-    else
-    {
-      Serial.println("LittleFS Mounted Successfully after Format!");
-    }
-  }
-  else
-  {
-    Serial.println("LittleFS Mounted Successfully!");
+    LittleFS.begin(true);
   }
 
-  // --- Настройка I2S через AudioTools ---
   auto cfg = i2s.defaultConfig(TX_MODE);
   cfg.pin_bck = I2S_BCLK;
   cfg.pin_ws = I2S_LRC;
   cfg.pin_data = I2S_DOUT;
   i2s.begin(cfg);
 
-  // 👇 ЗАПУСКАЕМ ПЕРВЫЙ ТРЕК ПРИ ВКЛЮЧЕНИИ
+  // Запускаем первый трек
   playFirstTrack();
 }
 
 void loop()
 {
-  // Логика долгого нажатия кнопки BOOT
+  // Логика кнопки BOOT
   if (!apModeStarted)
   {
     if (digitalRead(BOOT_BTN) == LOW)
@@ -238,9 +230,28 @@ void loop()
     }
   }
 
-  // Перекачка аудиоданных в I2S (обязательно для AudioTools)
+  // Логика воспроизведения
   if (player != nullptr)
   {
     player->copy();
+
+    // 👇 ПРОВЕРКА ОКОНЧАНИЯ ТРЕКА
+    // Если плеер неактивен (трек кончился), есть текущий трек и мы еще не в режиме ожидания
+    if (!player->isActive() && currentTrack != "" && !waitingForLoop)
+    {
+      Serial.println("Трек закончился. Ждем 5 секунд для повтора...");
+      waitingForLoop = true;
+      trackEndTime = millis(); // Запоминаем время окончания
+    }
+  }
+
+  // 👇 ЛОГИКА ОЖИДАНИЯ И ПОВТОРА
+  if (waitingForLoop)
+  {
+    if (millis() - trackEndTime >= 5000)
+    { // Прошло 5 секунд?
+      Serial.println("Повтор трека: " + currentTrack);
+      playTrack(currentTrack); // Перезапускаем
+    }
   }
 }
