@@ -103,7 +103,7 @@ void startAPMode()
 {
   Serial.println("\n[BOOT] Долгое нажатие! Запуск AP...");
   WiFi.mode(WIFI_AP);
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  WiFi.setTxPower(WIFI_POWER_5dBm);
   WiFi.softAP(ssid, password);
 
   Serial.print("IP: ");
