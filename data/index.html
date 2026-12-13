@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32 Music Player</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            background: #222;
+            color: #fff;
+            text-align: center;
+            padding: 20px;
+        }
+
+        button {
+            padding: 8px 15px;
+            margin: 5px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+
+        .play {
+            background: #4CAF50;
+            color: white;
+        }
+
+        .stop {
+            background: #f44336;
+            color: white;
+        }
+
+        .upload-btn {
+            background: #2196F3;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            display: inline-block;
+        }
+
+        ul {
+            list-style: none;
+            padding: 0;
+        }
+
+        li {
+            background: #333;
+            margin: 10px auto;
+            padding: 10px;
+            border-radius: 5px;
+            max-width: 400px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .file-info {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        input[type="file"] {
+            color: #fff;
+            margin-bottom: 10px;
+        }
+    </style>
+</head>
+
+<body>
+    <h2>🎵 Мой Брелок</h2>
+
+    <div style="margin-bottom: 20px;">
+        <button class="stop" onclick="stopAudio()" style="padding: 10px 20px;">Остановить всё</button>
+    </div>
+
+    <div id="file-list">Загрузка списка файлов...</div>
+
+    <hr style="border-color: #444; margin: 30px 0;">
+
+    <div>
+        <h3>Загрузить музыку (WAV)</h3>
+        <form id="uploadForm">
+            <input type="file" name="file" accept=".wav" id="fileInput">
+            <br>
+            <button type="submit" class="upload-btn">📁 Загрузить на устройство</button>
+        </form>
+    </div>
+
+    <script>
+        // Загрузка списка файлов
+        function loadFiles() {
+            fetch('/api/list')
+                .then(response => response.json())
+                .then(files => {
+                    const listDiv = document.getElementById('file-list');
+                    if (files.length === 0) {
+                        listDiv.innerHTML = '<p>Пока нет музыки. Загрузите WAV файлы!</p>';
+                        return;
+                    }
+                    let html = '<ul>';
+                    files.forEach(file => {
+                        if (file.endsWith('.wav') || file.endsWith('.WAV')) {
+                            html += `<li>
+                                <span class="file-info">🎵 ${file}</span>
+                                <div>
+                                    <button class="play" onclick="playAudio('${file}')">▶</button>
+                                    <button class="stop" onclick="deleteAudio('${file}')" style="padding: 8px 12px;">✕</button>
+                                </div>
+                            </li>`;
+                        }
+                    });
+                    html += '</ul>';
+                    listDiv.innerHTML = html;
+                });
+        }
+
+        // Воспроизведение
+        function playAudio(filename) {
+            fetch('/api/play?file=' + encodeURIComponent(filename))
+                .then(response => {
+                    if (!response.ok) alert('Ошибка воспроизведения');
+                });
+        }
+
+        // Остановка
+        function stopAudio() {
+            fetch('/api/stop');
+        }
+
+        // Удаление файла
+        function deleteAudio(filename) {
+            if (confirm('Удалить ' + filename + '?')) {
+                fetch('/api/delete?file=' + encodeURIComponent(filename))
+                    .then(() => loadFiles()); // Перезагрузить список
+            }
+        }
+
+        // Обработка формы загрузки
+        document.getElementById('uploadForm').addEventListener('submit', function (e) {
+            e.preventDefault();
+            const fileInput = document.getElementById('fileInput');
+            if (fileInput.files.length === 0) return;
+
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+
+            const btn = document.querySelector('.upload-btn');
+            btn.innerText = "Загрузка...";
+            btn.disabled = true;
+
+            fetch('/api/upload', {
+                method: 'POST',
+                body: formData
+            }).then(response => {
+                btn.innerText = "📁 Загрузить на устройство";
+                btn.disabled = false;
+                if (response.ok) {
+                    alert('Файл успешно загружен!');
+                    fileInput.value = ''; // Очистить поле
+                    loadFiles(); // Обновить список
+                } else {
+                    alert('Ошибка загрузки файла');
+                }
+            }).catch(err => {
+                btn.innerText = "📁 Загрузить на устройство";
+                btn.disabled = false;
+                alert('Ошибка сети');
+            });
+        });
+
+        // Инициализация при запуске
+        loadFiles();
+    </script>
+</body>
+
+</html>
