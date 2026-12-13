@@ -6,7 +6,7 @@
 #include "AudioTools/Disk/AudioSourceLittleFS.h"
 #include "AudioTools/AudioCodecs/CodecWAV.h"
 
-// --- Пины согласно вашей схеме ---
+// --- Пины I2S (обновлены согласно вашему запросу) ---
 #define I2S_LRC A0
 #define I2S_BCLK A1
 #define I2S_DOUT A2
@@ -27,6 +27,7 @@ unsigned long buttonPressTime = 0;
 bool apModeStarted = false;
 bool buttonHeld = false;
 
+// Функция для безопасной остановки аудио и очистки памяти
 void stopAudio()
 {
   if (player != nullptr)
@@ -45,10 +46,17 @@ void stopAudio()
 void startAPMode()
 {
   Serial.println("\n[BOOT] Долгое нажатие! Запуск AP...");
+
   WiFi.mode(WIFI_AP);
+
+  // 👇 КРИТИЧЕСКИ ВАЖНО для ESP32-C3 Super Mini: снижаем мощность до 8.5 dBm
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+
   WiFi.softAP(ssid, password);
   Serial.print("IP: ");
   Serial.println(WiFi.softAPIP());
+  Serial.print("TX Power: ");
+  Serial.println(WiFi.getTxPower()); // Для проверки (должно быть 34)
 
   // --- API для списка файлов ---
   server.on("/api/list", HTTP_GET, [](AsyncWebServerRequest *request)
@@ -74,7 +82,7 @@ void startAPMode()
     if (request->hasParam("file")) {
       String filename = request->getParam("file")->value();
       
-      stopAudio(); // Останавливаем текущий трек
+      stopAudio(); // Останавливаем текущий трек перед запуском нового
 
       source = new AudioSourceLittleFS("/", "wav");
       source->setFileFilter(filename.c_str());
@@ -135,12 +143,27 @@ void setup()
 {
   Serial.begin(115200);
   delay(1000);
+  Serial.println("\nСтарт системы...");
+
   pinMode(BOOT_BTN, INPUT_PULLUP);
 
-  if (!LittleFS.begin(true))
+  // 👇 Надежная инициализация LittleFS с принудительным форматированием при ошибке
+  if (!LittleFS.begin(false))
   {
-    Serial.println("LittleFS Mount Failed");
-    return;
+    Serial.println("LittleFS Mount Failed. Formatting...");
+    LittleFS.format();
+    if (!LittleFS.begin(true))
+    {
+      Serial.println("LittleFS Mount Failed again. Check partition table.");
+    }
+    else
+    {
+      Serial.println("LittleFS Mounted Successfully after Format!");
+    }
+  }
+  else
+  {
+    Serial.println("LittleFS Mounted Successfully!");
   }
 
   // --- Настройка I2S через AudioTools ---
@@ -153,6 +176,7 @@ void setup()
 
 void loop()
 {
+  // Логика долгого нажатия кнопки BOOT
   if (!apModeStarted)
   {
     if (digitalRead(BOOT_BTN) == LOW)
@@ -173,7 +197,7 @@ void loop()
     }
   }
 
-  // Перекачка аудиоданных в I2S
+  // Перекачка аудиоданных в I2S (обязательно для AudioTools)
   if (player != nullptr)
   {
     player->copy();
