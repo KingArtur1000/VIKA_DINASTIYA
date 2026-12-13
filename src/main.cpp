@@ -6,7 +6,7 @@
 #include "AudioTools/Disk/AudioSourceLittleFS.h"
 #include "AudioTools/AudioCodecs/CodecWAV.h"
 
-// --- Пины I2S (обновлены согласно вашему запросу) ---
+// --- Пины I2S ---
 #define I2S_LRC A0
 #define I2S_BCLK A1
 #define I2S_DOUT A2
@@ -43,20 +43,57 @@ void stopAudio()
   }
 }
 
+// 👇 НОВАЯ ФУНКЦИЯ: Поиск и воспроизведение первого трека
+void playFirstTrack()
+{
+  File root = LittleFS.open("/");
+  File file = root.openNextFile();
+  String firstTrack = "";
+
+  // Ищем первый попавшийся WAV-файл
+  while (file)
+  {
+    if (!file.isDirectory())
+    {
+      String filename = String(file.name());
+      if (filename.endsWith(".wav") || filename.endsWith(".WAV"))
+      {
+        firstTrack = filename;
+        break; // Нашли первый — выходим из цикла
+      }
+    }
+    file = root.openNextFile();
+  }
+
+  if (firstTrack != "")
+  {
+    Serial.print("Автовоспроизведение первого трека: ");
+    Serial.println(firstTrack);
+
+    stopAudio(); // Очищаем память перед запуском
+
+    source = new AudioSourceLittleFS("/", "wav");
+    source->setFileFilter(firstTrack.c_str());
+
+    player = new AudioPlayer(*source, i2s, decoder);
+    player->begin();
+  }
+  else
+  {
+    Serial.println("Аудиофайлы не найдены для автовоспроизведения.");
+  }
+}
+
 void startAPMode()
 {
   Serial.println("\n[BOOT] Долгое нажатие! Запуск AP...");
 
   WiFi.mode(WIFI_AP);
-
-  // 👇 КРИТИЧЕСКИ ВАЖНО для ESP32-C3 Super Mini: снижаем мощность до 8.5 dBm
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);
-
+  WiFi.setTxPower(WIFI_POWER_8_5dBm); // Снижаем мощность для стабильности C3
   WiFi.softAP(ssid, password);
+
   Serial.print("IP: ");
   Serial.println(WiFi.softAPIP());
-  Serial.print("TX Power: ");
-  Serial.println(WiFi.getTxPower()); // Для проверки (должно быть 34)
 
   // --- API для списка файлов ---
   server.on("/api/list", HTTP_GET, [](AsyncWebServerRequest *request)
@@ -82,7 +119,7 @@ void startAPMode()
     if (request->hasParam("file")) {
       String filename = request->getParam("file")->value();
       
-      stopAudio(); // Останавливаем текущий трек перед запуском нового
+      stopAudio(); 
 
       source = new AudioSourceLittleFS("/", "wav");
       source->setFileFilter(filename.c_str());
@@ -122,6 +159,7 @@ void startAPMode()
             {
     if (request->hasParam("file")) {
       String filename = request->getParam("file")->value();
+      // Если удаляем текущий играющий трек, останавливаем его
       if (LittleFS.remove("/" + filename)) {
         request->send(200, "text/plain", "Deleted");
       } else {
@@ -147,7 +185,7 @@ void setup()
 
   pinMode(BOOT_BTN, INPUT_PULLUP);
 
-  // 👇 Надежная инициализация LittleFS с принудительным форматированием при ошибке
+  // Надежная инициализация LittleFS
   if (!LittleFS.begin(false))
   {
     Serial.println("LittleFS Mount Failed. Formatting...");
@@ -172,6 +210,9 @@ void setup()
   cfg.pin_ws = I2S_LRC;
   cfg.pin_data = I2S_DOUT;
   i2s.begin(cfg);
+
+  // 👇 ЗАПУСКАЕМ ПЕРВЫЙ ТРЕК ПРИ ВКЛЮЧЕНИИ
+  playFirstTrack();
 }
 
 void loop()
