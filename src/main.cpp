@@ -3,7 +3,7 @@
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
 #include <Preferences.h>
-#include <freertos/queue.h> // 👇 Для работы с очередями FreeRTOS
+#include <freertos/queue.h>
 #include "AudioTools.h"
 #include "AudioTools/Disk/AudioSourceLittleFS.h"
 #include "AudioTools/AudioCodecs/CodecWAV.h"
@@ -17,9 +17,10 @@ const char *ssid = "Music-Brelok";
 const char *password = "kingartur";
 
 I2SStream i2s;
+VolumeStream volumeStream(i2s); // 👇 Обёртка для программной регулировки громкости
 WAVDecoder decoder;
 AudioSourceLittleFS source("/", "wav");
-AudioPlayer player(source, i2s, decoder);
+AudioPlayer player(source, volumeStream, decoder);
 
 AsyncWebServer server(80);
 Preferences prefs;
@@ -28,12 +29,14 @@ Preferences prefs;
 enum CommandType
 {
   CMD_PLAY,
-  CMD_STOP
+  CMD_STOP,
+  CMD_SET_VOLUME
 };
 struct PlayerCommand
 {
   CommandType type;
-  char filename[64]; // Достаточно для имени файла
+  char filename[64];
+  int volume;
 };
 QueueHandle_t playerQueue = nullptr;
 
@@ -47,6 +50,7 @@ bool waitingForLoop = false;
 unsigned long trackEndTime = 0;
 int repeatDelaySec = 5;
 String bootTrack = "";
+int currentVolume = 70; // 👇 Громкость в процентах (0-100)
 
 // --- Функции для работы с плеером ---
 void stopAudio()
@@ -63,6 +67,9 @@ void playTrack(const char *filename)
   source.setFileFilter(filename);
   player.setPath(filename);
   player.begin(0, true);
+
+  // Применяем текущую громкость при старте трека
+  volumeStream.setVolume(currentVolume / 100.0f);
 
   Serial.print("Playing: ");
   Serial.println(currentTrack);
@@ -123,7 +130,9 @@ void startAPMode()
   // --- API: Настройки ---
   server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest *request)
             {
-    String json = "{\"repeat\":" + String(repeatDelaySec) + ",\"boot\":\"" + bootTrack + "\"}";
+    String json = "{\"repeat\":" + String(repeatDelaySec) +
+                  ",\"boot\":\"" + bootTrack + "\"" +
+                  ",\"volume\":" + String(currentVolume) + "}";
     request->send(200, "application/json", json); });
 
   server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest *request)
@@ -136,7 +145,32 @@ void startAPMode()
       bootTrack = request->getParam("boot", true)->value();
       prefs.putString("bootTrack", bootTrack);
     }
+    if (request->hasParam("volume", true)) {
+      int vol = request->getParam("volume", true)->value().toInt();
+      vol = constrain(vol, 0, 100);
+      PlayerCommand cmd;
+      cmd.type = CMD_SET_VOLUME;
+      cmd.volume = vol;
+      xQueueSend(playerQueue, &cmd, pdMS_TO_TICKS(100));
+    }
     request->send(200, "text/plain", "Settings Saved"); });
+
+  // 👇 API: Изменение громкости
+  server.on("/api/volume", HTTP_GET, [](AsyncWebServerRequest *request)
+            {
+    if (request->hasParam("val")) {
+      int vol = request->getParam("val")->value().toInt();
+      vol = constrain(vol, 0, 100);
+      PlayerCommand cmd;
+      cmd.type = CMD_SET_VOLUME;
+      cmd.volume = vol;
+      if (xQueueSend(playerQueue, &cmd, pdMS_TO_TICKS(100)) != pdPASS) {
+        Serial.println("Queue full, volume command dropped");
+      }
+      request->send(200, "text/plain", "Volume command sent");
+    } else {
+      request->send(400, "text/plain", "No volume value");
+    } });
 
   // 👇 Безопасные обработчики: отправляем команды в очередь
   server.on("/api/play", HTTP_GET, [](AsyncWebServerRequest *request)
@@ -206,12 +240,17 @@ void setup()
   prefs.begin("player", false);
   repeatDelaySec = prefs.getInt("repeatDelay", 5);
   bootTrack = prefs.getString("bootTrack", "");
+  currentVolume = prefs.getInt("volume", 70);
+  currentVolume = constrain(currentVolume, 0, 100);
 
   auto cfg = i2s.defaultConfig(TX_MODE);
   cfg.pin_bck = I2S_BCLK;
   cfg.pin_ws = I2S_LRC;
   cfg.pin_data = I2S_DOUT;
   i2s.begin(cfg);
+
+  // 👇 Устанавливаем сохранённую громкость
+  volumeStream.setVolume(currentVolume / 100.0f);
 
   // 👇 Создаем очередь команд (размер 10 элементов)
   playerQueue = xQueueCreate(10, sizeof(PlayerCommand));
@@ -260,6 +299,12 @@ void loop()
       currentTrack = "";
       waitingForLoop = false;
       Serial.println("Остановлено по команде");
+      break;
+    case CMD_SET_VOLUME:
+      currentVolume = constrain(cmd.volume, 0, 100);
+      volumeStream.setVolume(currentVolume / 100.0f);
+      prefs.putInt("volume", currentVolume);
+      Serial.printf("Громкость: %d%%\n", currentVolume);
       break;
     }
   }

@@ -84,7 +84,7 @@
             padding: 20px;
             border-radius: 8px;
             max-width: 400px;
-            margin: 0 auto 30px auto;
+            margin: 0 auto 20px auto;
             text-align: left;
         }
 
@@ -103,11 +103,37 @@
             border: none;
             box-sizing: border-box;
         }
+
+        .volume-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .volume-row input[type="range"] {
+            flex: 1;
+            cursor: pointer;
+        }
+
+        .volume-value {
+            min-width: 45px;
+            text-align: right;
+            font-weight: bold;
+        }
     </style>
 </head>
 
 <body>
     <h2>🎵 Мой Брелок</h2>
+
+    <!-- 👇 Блок громкости -->
+    <div class="settings-box">
+        <h3 style="margin-top:0; text-align:center;">🔊 Громкость</h3>
+        <div class="volume-row">
+            <input type="range" id="volumeSlider" min="0" max="100" value="70">
+            <span id="volumeValue" class="volume-value">70%</span>
+        </div>
+    </div>
 
     <!-- 👇 Блок настроек -->
     <div class="settings-box">
@@ -144,6 +170,22 @@
     </div>
 
     <script>
+        const volumeSlider = document.getElementById('volumeSlider');
+        const volumeValue = document.getElementById('volumeValue');
+
+        // Обновляем проценты при движении ползунка
+        volumeSlider.addEventListener('input', function () {
+            volumeValue.innerText = this.value + '%';
+        });
+
+        // Отправляем громкость на ESP32, когда отпустили ползунок
+        volumeSlider.addEventListener('change', function () {
+            fetch('/api/volume?val=' + this.value)
+                .then(response => {
+                    if (!response.ok) console.error('Ошибка установки громкости');
+                });
+        });
+
         // Загрузка списка файлов и заполнение селекта
         function loadFiles() {
             fetch('/api/list')
@@ -182,7 +224,7 @@
                     html += '</ul>';
                     listDiv.innerHTML = html;
 
-                    // После загрузки файлов загружаем настройки, чтобы выбрать нужный трек
+                    // После загрузки файлов загружаем настройки
                     loadSettings();
                 });
         }
@@ -195,6 +237,10 @@
                     document.getElementById('repeatInput').value = settings.repeat;
                     if (settings.boot) {
                         document.getElementById('bootTrackSelect').value = settings.boot;
+                    }
+                    if (settings.volume !== undefined) {
+                        volumeSlider.value = settings.volume;
+                        volumeValue.innerText = settings.volume + '%';
                     }
                 });
         }
