@@ -17,7 +17,7 @@ const char *ssid = "Music-Brelok";
 const char *password = "kingartur";
 
 I2SStream i2s;
-VolumeStream volumeStream(i2s); // 👇 Обёртка для программной регулировки громкости
+VolumeStream volumeStream(i2s);
 WAVDecoder decoder;
 AudioSourceLittleFS source("/", "wav");
 AudioPlayer player(source, volumeStream, decoder);
@@ -25,7 +25,6 @@ AudioPlayer player(source, volumeStream, decoder);
 AsyncWebServer server(80);
 Preferences prefs;
 
-// 👇 Структура и очередь для команд
 enum CommandType
 {
   CMD_PLAY,
@@ -44,15 +43,13 @@ unsigned long buttonPressTime = 0;
 bool apModeStarted = false;
 bool buttonHeld = false;
 
-// Переменные настроек
 String currentTrack = "";
 bool waitingForLoop = false;
 unsigned long trackEndTime = 0;
 int repeatDelaySec = 5;
 String bootTrack = "";
-int currentVolume = 70; // 👇 Громкость в процентах (0-100)
+int currentVolume = 70;
 
-// --- Функции для работы с плеером ---
 void stopAudio()
 {
   player.end();
@@ -68,7 +65,6 @@ void playTrack(const char *filename)
   player.setPath(filename);
   player.begin(0, true);
 
-  // Применяем текущую громкость при старте трека
   volumeStream.setVolume(currentVolume / 100.0f);
 
   Serial.print("Playing: ");
@@ -127,6 +123,20 @@ void startAPMode()
     json += "]";
     request->send(200, "application/json", json); });
 
+  // --- API: Статус памяти LittleFS ---
+  server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest *request)
+            {
+    size_t total = LittleFS.totalBytes();
+    size_t used = LittleFS.usedBytes();
+    size_t free = total - used;
+
+    String json = "{";
+    json += "\"fs_total\":" + String((unsigned long)total) + ",";
+    json += "\"fs_used\":" + String((unsigned long)used) + ",";
+    json += "\"fs_free\":" + String((unsigned long)free);
+    json += "}";
+    request->send(200, "application/json", json); });
+
   // --- API: Настройки ---
   server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest *request)
             {
@@ -155,7 +165,7 @@ void startAPMode()
     }
     request->send(200, "text/plain", "Settings Saved"); });
 
-  // 👇 API: Изменение громкости
+  // --- API: Громкость ---
   server.on("/api/volume", HTTP_GET, [](AsyncWebServerRequest *request)
             {
     if (request->hasParam("val")) {
@@ -172,7 +182,7 @@ void startAPMode()
       request->send(400, "text/plain", "No volume value");
     } });
 
-  // 👇 Безопасные обработчики: отправляем команды в очередь
+  // --- API: Управление воспроизведением ---
   server.on("/api/play", HTTP_GET, [](AsyncWebServerRequest *request)
             {
     if (request->hasParam("file")) {
@@ -249,10 +259,8 @@ void setup()
   cfg.pin_data = I2S_DOUT;
   i2s.begin(cfg);
 
-  // 👇 Устанавливаем сохранённую громкость
   volumeStream.setVolume(currentVolume / 100.0f);
 
-  // 👇 Создаем очередь команд (размер 10 элементов)
   playerQueue = xQueueCreate(10, sizeof(PlayerCommand));
   if (playerQueue == nullptr)
   {
@@ -285,7 +293,7 @@ void loop()
     }
   }
 
-  // 👇 Обработка команд из очереди
+  // Обработка команд из очереди
   PlayerCommand cmd;
   if (xQueueReceive(playerQueue, &cmd, 0) == pdPASS)
   {
@@ -316,7 +324,6 @@ void loop()
   }
   else
   {
-    // Логика повтора
     if (currentTrack != "" && !waitingForLoop && repeatDelaySec > 0)
     {
       Serial.printf("Трек закончился. Ждем %d сек...\n", repeatDelaySec);
@@ -329,7 +336,6 @@ void loop()
   {
     if (millis() - trackEndTime >= (repeatDelaySec * 1000))
     {
-      // Отправляем команду на повтор через очередь, чтобы не нарушать поток
       PlayerCommand repeatCmd;
       repeatCmd.type = CMD_PLAY;
       strncpy(repeatCmd.filename, currentTrack.c_str(), sizeof(repeatCmd.filename) - 1);

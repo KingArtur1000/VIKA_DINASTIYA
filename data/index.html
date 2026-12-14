@@ -120,13 +120,57 @@
             text-align: right;
             font-weight: bold;
         }
+
+        /* Блок памяти */
+        .status-box {
+            background: #333;
+            padding: 15px;
+            border-radius: 8px;
+            max-width: 400px;
+            margin: 0 auto 20px auto;
+            text-align: left;
+            font-size: 14px;
+        }
+
+        .status-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 10px;
+            background: #555;
+            border-radius: 5px;
+            overflow: hidden;
+            margin-top: 6px;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: #2196F3;
+            width: 0%;
+            transition: width 0.3s ease;
+        }
     </style>
 </head>
 
 <body>
     <h2>🎵 Мой Брелок</h2>
 
-    <!-- 👇 Блок громкости -->
+    <!-- Панель памяти LittleFS -->
+    <div class="status-box">
+        <div class="status-row">
+            <span>💾 Память LittleFS</span>
+            <span id="fsText" style="color:#aaa;">-- / --</span>
+        </div>
+        <div class="progress-bar">
+            <div id="fsFill" class="progress-fill"></div>
+        </div>
+    </div>
+
+    <!-- Блок громкости -->
     <div class="settings-box">
         <h3 style="margin-top:0; text-align:center;">🔊 Громкость</h3>
         <div class="volume-row">
@@ -135,7 +179,7 @@
         </div>
     </div>
 
-    <!-- 👇 Блок настроек -->
+    <!-- Блок настроек -->
     <div class="settings-box">
         <h3 style="margin-top:0; text-align:center;">⚙️ Настройки</h3>
 
@@ -173,12 +217,10 @@
         const volumeSlider = document.getElementById('volumeSlider');
         const volumeValue = document.getElementById('volumeValue');
 
-        // Обновляем проценты при движении ползунка
         volumeSlider.addEventListener('input', function () {
             volumeValue.innerText = this.value + '%';
         });
 
-        // Отправляем громкость на ESP32, когда отпустили ползунок
         volumeSlider.addEventListener('change', function () {
             fetch('/api/volume?val=' + this.value)
                 .then(response => {
@@ -186,7 +228,25 @@
                 });
         });
 
-        // Загрузка списка файлов и заполнение селекта
+        function formatBytes(bytes) {
+            if (bytes < 1024) return bytes + ' Б';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ';
+            return (bytes / (1024 * 1024)).toFixed(2) + ' МБ';
+        }
+
+        function loadStatus() {
+            fetch('/api/status')
+                .then(response => response.json())
+                .then(data => {
+                    const pct = data.fs_total > 0 ? (data.fs_used / data.fs_total * 100) : 0;
+                    document.getElementById('fsText').innerText =
+                        formatBytes(data.fs_used) + ' / ' + formatBytes(data.fs_total) +
+                        ' (свободно ' + formatBytes(data.fs_free) + ')';
+                    document.getElementById('fsFill').style.width = pct.toFixed(1) + '%';
+                })
+                .catch(err => console.error('Ошибка статуса:', err));
+        }
+
         function loadFiles() {
             fetch('/api/list')
                 .then(response => response.json())
@@ -194,24 +254,22 @@
                     const listDiv = document.getElementById('file-list');
                     const select = document.getElementById('bootTrackSelect');
 
-                    // Очищаем селект (оставляя первый пункт)
                     select.innerHTML = '<option value="">-- Первый попавшийся --</option>';
 
                     if (files.length === 0) {
                         listDiv.innerHTML = '<p>Пока нет музыки. Загрузите WAV файлы!</p>';
+                        loadStatus();
                         return;
                     }
 
                     let html = '<ul>';
                     files.forEach(file => {
                         if (file.endsWith('.wav') || file.endsWith('.WAV')) {
-                            // Добавляем в селект
                             let option = document.createElement('option');
                             option.value = file;
                             option.text = file;
                             select.appendChild(option);
 
-                            // Добавляем в список с кнопками
                             html += `<li>
                                 <span class="file-info">🎵 ${file}</span>
                                 <div>
@@ -224,12 +282,11 @@
                     html += '</ul>';
                     listDiv.innerHTML = html;
 
-                    // После загрузки файлов загружаем настройки
                     loadSettings();
+                    loadStatus();
                 });
         }
 
-        // Загрузка текущих настроек с устройства
         function loadSettings() {
             fetch('/api/settings')
                 .then(response => response.json())
@@ -245,7 +302,6 @@
                 });
         }
 
-        // Сохранение настроек
         function saveSettings() {
             const repeat = document.getElementById('repeatInput').value;
             const boot = document.getElementById('bootTrackSelect').value;
@@ -282,7 +338,6 @@
             }
         }
 
-        // Обработка формы загрузки
         document.getElementById('uploadForm').addEventListener('submit', function (e) {
             e.preventDefault();
             const fileInput = document.getElementById('fileInput');
@@ -315,8 +370,9 @@
             });
         });
 
-        // Инициализация при запуске
         loadFiles();
+        loadStatus();
+        setInterval(loadStatus, 5000);
     </script>
 </body>
 
